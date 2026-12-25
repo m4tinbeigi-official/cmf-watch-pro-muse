@@ -1,0 +1,11 @@
+# Build outputs / binaries: source only in git
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+gradle/wrapper/gradle-wrapper.jar
+
+# Vazirmatn OFL font binaries: fetched locally, not committed
+app/src/main/assets/fonts/*.ttf

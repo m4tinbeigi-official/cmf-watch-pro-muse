@@ -29,6 +29,13 @@
  * the img object when dirty.  Touch comes from LVGL PRESSED/RELEASED
  * callbacks on the img object.
  *
+ * Host-channel transport: emulator PSRAM mailbox by default.
+ * LOADER_BLE_TRANSPORT build swaps send/recv/init to the unproven
+ * stock-stack GATT shim (channel/ble/ble_shim.c, see BLE.md and
+ * COMPANION.md); frames are identical either way.  The BLE variant is
+ * compile/package-checked only -- never run in the emulator (no BLE
+ * peer) and never flashed without rollback evidence + explicit go.
+ *
  * LOADER_PROOF_ONLY build (M2): draws a proof screen with live touch
  * coordinates instead of loading/running an app.
  *
@@ -38,6 +45,15 @@
 #include "../common/pkg.h"
 #include "../common/runtime.h"
 #include "font8x8.h"
+
+#ifdef LOADER_BLE_TRANSPORT
+/* Single-TU include: build.py compiles loader.c only, and the shim's
+ * statics must live in the relocated loader image (.bss materialised
+ * as zeros, so RX ring / registration state start clean per launch;
+ * ble_shim_init leaks its service structures on purpose -- the stock
+ * stack has no unregister, see BLE.md). */
+#include "../../channel/ble/ble_shim.c"
+#endif
 
 #define FB_W 410
 #define FB_H 502
@@ -631,6 +647,22 @@ static i32 api_send_msg(const u8 *buf, u32 len)
 {
     if (!buf || len == 0 || len > MB_FRAME_MAX)
         return -1;
+#ifdef LOADER_BLE_TRANSPORT
+    /* One frame = one notification.  -12 is stock TX-pool
+     * backpressure: retry briefly, mirroring the mailbox ring-full
+     * wait.  Not connected (-128) / MTU too small (-27) return at
+     * once so the app's HELLO/reconnect logic sees the link state. */
+    u32 waited = 0;
+    for (;;) {
+        i32 rc = ble_shim_send(buf, (u16)len);
+        if (rc == 0)
+            return (i32)len;
+        if (rc != -12 || waited >= 3000)
+            return rc;
+        OS_SLEEP_MS(5);
+        waited += 5;
+    }
+#else
     if (*mb_word(0) != MB_MAGIC)
         return -3;
     u32 write = *mb_word(16);
@@ -650,6 +682,7 @@ static i32 api_send_msg(const u8 *buf, u32 len)
     *mb_word(16) = write + 1;
     mb_barrier();
     return (i32)len;
+#endif
 }
 
 /* recv_msg(buf, cap, timeout_ms) -> frame len, 0 on timeout,
@@ -658,6 +691,21 @@ static i32 api_recv_msg(u8 *buf, u32 cap, u32 timeout_ms)
 {
     if (!buf || cap == 0)
         return -1;
+#ifdef LOADER_BLE_TRANSPORT
+    /* Poll the shim RX ring (filled by the GATT write callback in BT
+     * RX context).  Same contract as mailbox: len | 0 timeout | <0. */
+    u32 waited = 0;
+    for (;;) {
+        i32 rc = ble_shim_recv(buf, (u16)(cap > MB_FRAME_MAX ?
+                                          MB_FRAME_MAX : cap));
+        if (rc != 0)
+            return rc;
+        if (waited >= timeout_ms)
+            return 0;
+        OS_SLEEP_MS(5);
+        waited += 5;
+    }
+#else
     if (*mb_word(0) != MB_MAGIC)
         return -3;
     u32 waited = 0;
@@ -684,6 +732,7 @@ static i32 api_recv_msg(u8 *buf, u32 cap, u32 timeout_ms)
         OS_SLEEP_MS(5);
         waited += 5;
     }
+#endif
 }
 
 /* ---------------- retained store (queue + settings) ----------------
@@ -998,7 +1047,14 @@ int loader_run(struct shim_ctx *ctx)
     if (!ctx || ctx->magic != SHIM_CTX_MAGIC)
         return -1;
     S.ctx = ctx;
+#ifdef LOADER_BLE_TRANSPORT
+    /* Register our GATT service once per boot (shim guards re-entry;
+     * stock stack has no unregister).  Failure is non-fatal here:
+     * send/recv surface negative codes and the app shows OFFLINE. */
+    (void)ble_shim_init();
+#else
     mb_init();
+#endif
     int rc = create_display();
     if (rc) {
         destroy_display();

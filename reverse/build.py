@@ -269,6 +269,14 @@ def main():
              BUILD / "W1STOR.BIN", "W1STOR.BIN"])
         print(f"nor-chan.bin: {(BUILD / 'nor-chan.bin').stat().st_size} B "
               f"sha256 {sha256(BUILD / 'nor-chan.bin')}")
+    if what == "loader-ble":
+        # BLE transport variant: same loader, send/recv/init swapped to
+        # channel/ble/ble_shim.c (stock-stack GATT skeleton, BLE.md).
+        # Compile/package check ONLY: no NOR install, never run in the
+        # emulator (no BLE peer), never flashed without rollback proof
+        # + separate explicit go.  Default builds keep the mailbox.
+        build_loader("loader-ble", ["-DLOADER_BLE_TRANSPORT"],
+                     "loader-ble.pkg")
     if what == "charm":
         # Charm UI: avatar frames + Persian captions (phone-stub),
         # muse-charm app, loader with blit extension, W1DAT.BIN in NOR.

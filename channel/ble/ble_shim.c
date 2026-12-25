@@ -7,7 +7,7 @@
  *   bt_gatt_notify_cb         0x1014220b (wrapper -> impl 0x100fafd0)
  *   bt_gatt_get_mtu           0x101421cd (wrapper -> impl 0x10145204)
  *   bt_manager_register_service 0x100ee179 (desc = {?, svc @+4, node @+0x10})
- *   malloc                    0x1013de53 (reverse/common/stock.h)
+ *   malloc(size, tag)         0x1013de53 (reverse/common/stock.h)
  * CCC read/write callbacks (stock): 0x10144ff9 / 0x100fa12d.
  * Primary-service / char-decl read callbacks (stock): 0x10145039 / 0x10145185.
  */
@@ -85,12 +85,16 @@ struct bt_manager_service_desc {
 typedef int (*register_fn)(struct bt_gatt_service *svc);
 typedef int (*notify_cb_fn)(void *conn, struct bt_gatt_notify_params *params);
 typedef uint16_t (*get_mtu_fn)(void *conn);
-typedef void *(*malloc_fn)(size_t size);
+/* stock malloc is malloc(size, tag) -- reverse/common/stock.h,
+ * proven in emulator; a 1-arg call would pass a garbage tag. */
+typedef void *(*malloc_fn)(size_t size, const char *tag);
 
 #define STOCK_REGISTER   ((register_fn)  0x101421b1u)
 #define STOCK_NOTIFY_CB  ((notify_cb_fn) 0x1014220bu)
 #define STOCK_GET_MTU    ((get_mtu_fn)   0x101421cdu)
+#ifndef STOCK_MALLOC
 #define STOCK_MALLOC     ((malloc_fn)    0x1013de53u)
+#endif
 #define STOCK_CCC_READ   ((bt_gatt_attr_read_cb)  0x10144ff9u)
 #define STOCK_CCC_WRITE  ((bt_gatt_attr_write_cb) 0x100fa12du)
 #define STOCK_SVC_READ   ((bt_gatt_attr_read_cb)  0x10145039u)
@@ -157,11 +161,11 @@ int ble_shim_init(void)
     if (desc)
         return 0; /* already registered this boot; re-register would dup */
 
-    desc = STOCK_MALLOC(sizeof(*desc));
-    attrs = STOCK_MALLOC(sizeof(*attrs) * A_COUNT);
-    chrc_write = STOCK_MALLOC(sizeof(*chrc_write));
-    chrc_notify = STOCK_MALLOC(sizeof(*chrc_notify));
-    ccc = STOCK_MALLOC(sizeof(*ccc));
+    desc = STOCK_MALLOC(sizeof(*desc), "muse_ble");
+    attrs = STOCK_MALLOC(sizeof(*attrs) * A_COUNT, "muse_ble");
+    chrc_write = STOCK_MALLOC(sizeof(*chrc_write), "muse_ble");
+    chrc_notify = STOCK_MALLOC(sizeof(*chrc_notify), "muse_ble");
+    ccc = STOCK_MALLOC(sizeof(*ccc), "muse_ble");
     if (!desc || !attrs || !chrc_write || !chrc_notify || !ccc)
         return -12;
 
