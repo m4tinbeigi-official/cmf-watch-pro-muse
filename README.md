@@ -11,6 +11,57 @@ gadget: full-screen animated avatar, tap to talk, Persian captions in
 > no Wi-Fi/cellular/camera: internet (and any VPN) lives on the phone,
 > which bridges to the watch over BLE.
 
+## Muse Charm parity audit
+
+Checked 2026-12-25 against Meta's official
+[Muse Charm page](https://www.meta.com/muse-charm/) ("One press. Then ask
+for anything", choose name/look/voice, learns preferences) and launch
+reviews (WIRED, The Verge/Bloomberg coverage) for interaction and hardware
+details. Verdict up front: **the experience is largely reproducible, the
+hardware is not** — and nothing is proven on a physical watch yet.
+
+Legend: ✅ proven in emulator · 🟡 designed/simulated, not end-to-end ·
+🔴 missing, possible in software · ⛔ impossible on WP1 hardware
+(phone workaround noted)
+
+| Muse Charm capability | This project | Status |
+|---|---|---|
+| Full-screen animated avatar, always on screen | Original scientist avatar, 10 frames: idle/blink/listening/thinking/speaking/muted/error | ✅ |
+| Tap screen to mute | Corner-tap mute (centre tap starts talking) | ✅ |
+| Swipe down: conversation history | Persian history screen, Vazirmatn bitmaps | ✅ UI · 🔴 live sync |
+| Swipe up: notes app | Notes screen; real recording/transcription via phone STT not built | ✅ UI · 🔴 |
+| Persian/RTL captions | Phone renders Vazirmatn + HarfBuzz, watch blits bitmaps; joining/digits verified | ✅ (Charm has no equivalent claim) |
+| Hold main button to talk, press again to end | Tap avatar today; side button is exit. Button intercept not done | 🟡 |
+| Voice conversation (mic + speaker) | Protocol + host simulation done (IMA-ADPCM over BLE GATT); loader mic capture/speaker playback unproven | 🟡 |
+| Choose name, look, voice; learns preferences | Custom avatar frames phone-side; name/voice choice and learning live in Muse/phone, not built | 🟡 |
+| Background tasks that check back (price/ticket watching) | Muse-side capability; watch push/notification path needs the phone channel (in progress) | 🟡 |
+| Reminders, calendar, email, purchases, Spotify by voice | Backend/phone capabilities; no watch approval UI yet | 🟡 |
+| Approvals before spending/posting/sending; activity review; per-app permissions | Not built; possible as watch cards + phone settings | 🔴 |
+| Swipe up: minigames / fidget toy | Not built; trivial canvas app on our loader | 🔴 |
+| Spaces opened from history or by asking | Not built; phone/backend dependent | 🔴 |
+| Settings (brightness, themes, timeout, airplane mode) | Stock watch settings exist; no in-app settings | 🔴 |
+| Offline queue, syncs when back online | Protocol has seq/ack design; not implemented end-to-end | 🔴 |
+| Fingerprint unlock built into main button | No fingerprint sensor. Workaround: phone unlock or watch PIN | ⛔ |
+| Front 5 MP + rear 9 MP cameras, visual questions (double-press) | No camera. Workaround: phone camera, ask from watch | ⛔ |
+| Standalone 5G (12 months Verizon included), works without phone | No cellular. BLE to phone; phone provides internet/VPN | ⛔ |
+| Wi-Fi 6 | No Wi-Fi. Phone provides connectivity | ⛔ |
+| Bluetooth audio to earbuds/glasses | Stock BT calling exists; loader BT-audio unknown. Phone can route audio instead | 🔴 |
+| GPS | WP1 has multi-system GPS in stock firmware; not exposed to our loader yet | 🔴 |
+| Display: 2" OLED 466×466, up to 2,000 nits | 1.96" AMOLED 410×502, 600 nits, AOD — close enough for avatar UI | ✅ comparable |
+| Battery: up to 24 h | Stock WP1 rated ~13 days typical; our app's drain unmeasured | 🟡 |
+| IP54 splash/dust | Stock WP1 is IP68 — better on paper | ✅ |
+| Volume buttons | Single side button only; volume via touch/phone | ⛔ |
+| Carry strap / keychain pebble form | It's a watch: worn on wrist, plus stock fitness/health apps Charm lacks | ✅ different form |
+| Price $299 + paid cellular after year 1 | Watch you already own; no subscription | ✅ |
+
+**Score:** of 27 capabilities checked — 7 ✅ (incl. comparable/better
+hardware), 2 with UI done but live sync/recording missing, 6 🟡 designed
+or backend-dependent, 7 🔴 missing but buildable, 5 ⛔ impossible on WP1
+hardware (fingerprint, cameras, 5G, Wi-Fi, volume buttons), each with a
+phone workaround except fingerprint.
+**Nothing above is proven on physical hardware yet**; the ✅ rows are
+emulator screenshots/logs in this repo's docs.
+
 ## What works today (in the emulator)
 
 - **Our own patched app + W1LD loader**, reverse-engineered from scratch:
@@ -35,7 +86,7 @@ gadget: full-screen animated avatar, tap to talk, Persian captions in
 | `PLAN.md` | Staged plan and hard rules (no physical flash without rollback proof) |
 | `PROTOTYPE.md` / `EMULATOR.md` | First prototype and emulator bring-up |
 | `REVERSE.md` | Patch + loader design, addresses, evidence |
-| `VOICE.md` | Vazirmatn pipeline, Charm parity table, voice design |
+| `VOICE.md` | Vazirmatn pipeline, Charm parity, voice design |
 | `reverse/` | Shim, loader, Charm/Farsi apps, build + emulator harness, RE notes |
 | `phone-stub/` | Vazirmatn renderer, avatar frames, voice host stub |
 | `voice/` | Audio route analysis, protocol spec, simulation |
