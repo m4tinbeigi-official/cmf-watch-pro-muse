@@ -9,9 +9,17 @@
 //! abi_minor stays 0).  Record order contract:
 //! phone-stub/render_fa.py CHARM_TEXT + avatar.FRAMES.
 //!
-//! Gesture map (emulator): big tap on avatar = start/end conversation
-//! (Charm's main button maps to this tap target; intercepting the
-//! physical side button is future patch work -- today BUTTON exits).
+//! Gesture map (emulator): tap avatar = start conversation, tap again
+//! while listening = end utterance; HOLD avatar (>=500 ms) = Charm
+//! main-button talk start, tap again ends.  The physical side button
+//! cannot be intercepted from here: stock nav handles it and deletes
+//! the view (shim cmd4 -> loader_stop pushes BUTTON only to wake the
+//! app to return; shim never calls loader key(1)).  Side button stays
+//! the clean exit.  See channel/PARITY-NOTES.md.
+//! Swipe up = menu (notes / minigame / settings); approval cards,
+//! live history sync, notes transcript, offline queue + settings in
+//! the loader retained store (PSRAM; survives exit/relaunch, not
+//! reboot).
 //! Corner tap (top-left) = mute toggle.  Swipe down = history,
 //! swipe up = notes/tasks (no camera on WP1); tap/swipe returns home.
 //!
@@ -44,6 +52,7 @@ pub struct Event {
 
 pub const TOUCH_DOWN: u8 = 1;
 pub const TOUCH_UP: u8 = 2;
+pub const TOUCH_MOVE: u8 = 3;
 pub const BUTTON: u8 = 4;
 pub const PAUSE: u8 = 5;
 pub const RESUME: u8 = 6;
@@ -73,17 +82,22 @@ pub struct Api {
     pub blit_a4: extern "C" fn(x: i16, y: i16, w: u16, h: u16, data: *const u8, fg: u16) -> i32,
     pub data_blit: extern "C" fn(index: u16, x: i16, y: i16, fg: u16) -> i32,
     pub data_info: extern "C" fn(index: u16, w: *mut u16, h: *mut u16) -> i32,
+    pub store_read: extern "C" fn(buf: *mut u8, cap: u32) -> i32,
+    pub store_write: extern "C" fn(buf: *const u8, len: u32) -> i32,
 }
 
 const _: () = assert!(core::mem::offset_of!(Api, blit_a4) == 72);
-const _: () = assert!(core::mem::size_of::<Api>() == 84);
+const _: () = assert!(core::mem::size_of::<Api>() == 92);
 
 impl Api {
     fn rect(&self, x: i16, y: i16, w: u16, h: u16, color: u16) {
         (self.fill_rect)(x, y, w, h, color);
     }
     fn text(&self, x: i16, y: i16, s: &str, color: u16) {
-        (self.draw_text)(x, y, s.as_ptr(), s.len(), color);
+        self.bytes(x, y, s.as_bytes(), color);
+    }
+    fn bytes(&self, x: i16, y: i16, b: &[u8], color: u16) {
+        (self.draw_text)(x, y, b.as_ptr(), b.len(), color);
     }
     fn event(&self, timeout_ms: u32) -> Option<Event> {
         let mut e = Event::default();
@@ -193,12 +207,26 @@ const F_TTS_END: u8 = 0x25;
 const F_PLAY_DONE: u8 = 0x26;
 const F_CAPTION: u8 = 0x40;
 const F_ACK: u8 = 0x41;
-const F_PHONE_REQ: u8 = 0x50; // watch->phone: kind u8, req_id u16
 const F_PHONE_RESP: u8 = 0x51; // phone->watch: kind, req_id, status, meta
 const F_PING: u8 = 0x31;
 const F_PONG: u8 = 0x32;
+// parity wire types (0x60+; channel/PARITY-NOTES.md).  Bitmaps for
+// approval/history/transcript reuse the CAPTION reliable stream with
+// purpose in flags bits 1-2: 0 caption, 1 approval, 2 history,
+// 3 notes transcript.  Bit 0 remains FLAG_LAST.
+const F_APPROVAL_REQ: u8 = 0x60; // phone->watch: id u16, kind u8
+const F_APPROVAL_DECISION: u8 = 0x61; // watch->phone: id u16, dec u8
+const F_HISTORY_META: u8 = 0x63; // phone->watch: count u8
+const F_NOTE_START: u8 = 0x64; // watch->phone
+const F_NOTE_STOP: u8 = 0x65; // watch->phone
+const F_QUEUE_ITEM: u8 = 0x66; // watch->phone: qseq u16, kind u8, arg u16
+const F_QUEUE_ACK: u8 = 0x67; // phone->watch: qseq u16
+const LINK_TIMEOUT_MS: u32 = 15000; // silence => link down, queue mode
 const PAYLOAD_MAX: usize = 118;
-const CAP_MAX: usize = 8192;
+// Caption arena: 4608 B keeps the whole image inside the upstream
+// 16 KiB WP1 app allowance (no validator deviation).  Largest proven
+// records: caption 4449 B, history x3 3356 B, approval 3599 B.
+const CAP_MAX: usize = 4608;
 const MIC_FRAMES: u16 = 79; // simulated mic: 79 x 236 samples @8k = 2.33 s
 
 fn crc16(data: &[u8]) -> u16 {
@@ -223,7 +251,7 @@ fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
 }
 
 // IMA-ADPCM (standard step/index tables)
-const ADPCM_STEP: [i32; 89] = [
+const ADPCM_STEP: [i16; 89] = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
     50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
     253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
@@ -232,7 +260,7 @@ const ADPCM_STEP: [i32; 89] = [
     10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
     27086, 29794, 32767,
 ];
-const ADPCM_INDEX: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const ADPCM_INDEX: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 
 struct Adpcm {
     pred: i32,
@@ -244,18 +272,18 @@ impl Adpcm {
         Adpcm { pred: 0, idx: 0 }
     }
     fn step(&mut self, code: u8) -> i16 {
-        let step = ADPCM_STEP[self.idx as usize];
+        let step = ADPCM_STEP[self.idx as usize] as i32;
         let mut diff = step >> 3;
         if code & 4 != 0 { diff += step; }
         if code & 2 != 0 { diff += step >> 1; }
         if code & 1 != 0 { diff += step >> 2; }
         if code & 8 != 0 { self.pred -= diff; } else { self.pred += diff; }
         self.pred = self.pred.clamp(-32768, 32767);
-        self.idx = (self.idx + ADPCM_INDEX[code as usize]).clamp(0, 88);
+        self.idx = (self.idx + ADPCM_INDEX[code as usize] as i32).clamp(0, 88);
         self.pred as i16
     }
     fn encode(&mut self, sample: i32) -> u8 {
-        let step = ADPCM_STEP[self.idx as usize];
+        let step = ADPCM_STEP[self.idx as usize] as i32;
         let mut diff = sample - self.pred;
         let mut code = 0u8;
         if diff < 0 {
@@ -309,6 +337,13 @@ struct Chan {
     phone_req: u16,
     phone_last_kind: u8,
     phone_last_status: u8,
+    // parity state
+    last_rx: u32,
+    cap_purpose: u8,
+    approval_id: u16,
+    hist_count: u8,
+    hold_mode: bool,
+    mic_div: bool,
 }
 
 impl Chan {
@@ -338,6 +373,12 @@ impl Chan {
             phone_req: 0,
             phone_last_kind: 0,
             phone_last_status: 0,
+            last_rx: 0,
+            cap_purpose: 0,
+            approval_id: 0,
+            hist_count: 0,
+            hold_mode: false,
+            mic_div: false,
         }
     }
 
@@ -396,6 +437,7 @@ impl Chan {
                 return;
             }
             // new caption stream (also the resync point after reconnect)
+            self.cap_purpose = (flags >> 1) & 3;
             self.cap_active = true;
             self.cap_ready = false;
             self.cap_total = total;
@@ -428,7 +470,6 @@ impl Chan {
             }
             self.cap_got[(seq / 64) as usize] |= 1u64 << (seq % 64);
         }
-        let _ = flags;
         self.caption_ack(api, 0);
         // complete?
         let mut all = self.cap_active;
@@ -468,11 +509,11 @@ impl Chan {
             for half in 0..2 {
                 let n = self.sample_idx;
                 self.sample_idx += 1;
-                // triangle wave ~440 Hz at 8 kHz, amplitude envelope
-                let phase = (n * 440 / 8) % 1000;
-                let tri = if phase < 500 { phase as i32 * 2 - 500 } else { 1500 - phase as i32 * 2 };
-                let env = if n < 800 { n as i32 } else if n > 17844 { (18644 - n) as i32 } else { 800 };
-                let sample = tri * env / 50;
+                // triangle wave ~440 Hz at 8 kHz (simulated mic)
+                let phase = (n * 55) % 1000;
+                let tri = if phase < 500 { phase as i32 - 250 }
+                          else { 750 - phase as i32 };
+                let sample = tri * 16;
                 let code = self.enc.encode(sample);
                 if half == 0 {
                     nibbles = code;
@@ -494,6 +535,26 @@ enum Screen {
     Home,
     History,
     Notes,
+    Approval,
+    Menu,
+    Game,
+    Settings,
+}
+
+const ACCENTS: [u16; 4] = [ACCENT, CYAN, GREEN, 0xF81F]; // orange/cyan/green/pink
+const TIMEOUTS: [u32; 3] = [3000, 6000, 10000]; // speaking caption ms
+const Q_MAX: usize = 8;
+// queue kinds: 1 phone camera, 2 phone location, 3 note marker
+#[derive(Clone, Copy)]
+struct QItem {
+    qseq: u16,
+    kind: u8,
+    arg: u16,
+}
+
+/// Menu/settings rows: y bands 110/228/346 (118 px pitch).
+fn row_of(y: i16) -> u8 {
+    if y < 228 { 0 } else if y < 346 { 1 } else { 2 }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -511,6 +572,125 @@ struct App {
     deadline: u32,   // speaking end (millis); 0 = host-driven, no local end
     error_until: u32,
     chan: Chan,
+    // settings (persisted in retained store)
+    accent_idx: u8,
+    timeout_idx: u8,
+    mute_default: bool,
+    // offline queue (persisted; store-and-forward, ACK removes head)
+    queue: [QItem; Q_MAX],
+    q_count: usize,
+    next_qseq: u16,
+    q_sent_at: u32, // last QUEUE_ITEM transmission (retry timer)
+    // notes
+    note_recording: bool,
+    // minigame: tap the moving disc before the timer ends
+    game_score: u16,
+    game_miss: u16,
+    game_tx: i16,
+    game_ty: i16,
+    game_end: u32,
+    game_rng: u32,
+}
+
+impl App {
+    fn accent(&self) -> u16 {
+        ACCENTS[(self.accent_idx & 3) as usize]
+    }
+    fn caption_timeout(&self) -> u32 {
+        TIMEOUTS[(self.timeout_idx % 3) as usize]
+    }
+    /// Retained-store blob (48 B): ver, accent, timeout, mute_def,
+    /// next_qseq u16, q_count, pad, then 8 x {qseq u16, kind, pad,
+    /// arg u16}.  Loader wraps it with magic+cksum in PSRAM.
+    fn save_store(&self, api: &Api) {
+        let mut b = [0u8; 48];
+        b[0] = 1;
+        b[1] = self.accent_idx;
+        b[2] = self.timeout_idx;
+        b[3] = self.mute_default as u8;
+        b[4..6].copy_from_slice(&self.next_qseq.to_le_bytes());
+        b[6] = self.q_count as u8;
+        for i in 0..self.q_count.min(Q_MAX) {
+            let o = 8 + i * 6;
+            b[o..o + 2].copy_from_slice(&self.queue[i].qseq.to_le_bytes());
+            b[o + 2] = self.queue[i].kind;
+            b[o + 4..o + 6].copy_from_slice(&self.queue[i].arg.to_le_bytes());
+        }
+        (api.store_write)(b.as_ptr(), 48);
+    }
+    fn load_store(&mut self, api: &Api) {
+        let mut b = [0u8; 48];
+        let n = (api.store_read)(b.as_mut_ptr(), 48);
+        if n < 8 || b[0] != 1 {
+            return; // defaults; first save creates the blob
+        }
+        self.accent_idx = b[1] & 3;
+        self.timeout_idx = b[2] % 3;
+        self.mute_default = b[3] != 0;
+        self.muted = self.mute_default;
+        self.next_qseq = u16::from_le_bytes([b[4], b[5]]);
+        if self.next_qseq == 0 {
+            self.next_qseq = 1;
+        }
+        self.q_count = (b[6] as usize).min(Q_MAX);
+        for i in 0..self.q_count {
+            let o = 8 + i * 6;
+            if o + 6 > n as usize {
+                self.q_count = i;
+                break;
+            }
+            self.queue[i] = QItem {
+                qseq: u16::from_le_bytes([b[o], b[o + 1]]),
+                kind: b[o + 2],
+                arg: u16::from_le_bytes([b[o + 4], b[o + 5]]),
+            };
+        }
+    }
+    fn enqueue(&mut self, api: &Api, kind: u8, arg: u16) {
+        if self.q_count >= Q_MAX {
+            self.error_until = api.now() + 2000;
+            return;
+        }
+        let qseq = self.next_qseq;
+        self.next_qseq = self.next_qseq.wrapping_add(1).max(1);
+        self.queue[self.q_count] = QItem { qseq, kind, arg };
+        self.q_count += 1;
+        self.q_sent_at = 0; // flush promptly when link is up
+        self.save_store(api);
+    }
+    /// Send queue head when connected; retry every 3 s until ACK.
+    /// One in flight => strict order, no loss across disconnect or
+    /// exit/relaunch (entries live in the retained store).
+    fn flush_queue(&mut self, api: &Api, now: u32) {
+        if !self.chan.connected || self.q_count == 0 {
+            return;
+        }
+        if self.q_sent_at != 0 && now.wrapping_sub(self.q_sent_at) < 3000 {
+            return;
+        }
+        let it = self.queue[0];
+        let mut p = [0u8; 5];
+        p[0..2].copy_from_slice(&it.qseq.to_le_bytes());
+        p[2] = it.kind;
+        p[3..5].copy_from_slice(&it.arg.to_le_bytes());
+        if self.chan.send(api, F_QUEUE_ITEM, 0, it.qseq, &p) {
+            self.q_sent_at = now;
+        }
+    }
+    fn game_place(&mut self) {
+        // LCG; target kept inside the play field below the header
+        self.game_rng = self.game_rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        self.game_tx = 60 + ((self.game_rng >> 16) % 290) as i16;
+        self.game_ty = 150 + ((self.game_rng >> 8) % 280) as i16;
+    }
+    fn game_start(&mut self, now: u32) {
+        self.game_score = 0;
+        self.game_miss = 0;
+        self.game_rng = 0x1234_5678 ^ now;
+        self.game_tx = 205;
+        self.game_ty = 280;
+        self.game_end = now + 30000;
+    }
 }
 
 impl App {
@@ -526,9 +706,9 @@ impl App {
             State::Idle => {
                 // blink 180 ms every 2.8 s
                 if now % 2800 > 2620 {
-                    (F_BLINK, CAP_IDLE, ACCENT)
+                    (F_BLINK, CAP_IDLE, self.accent())
                 } else {
-                    (F_IDLE, CAP_IDLE, ACCENT)
+                    (F_IDLE, CAP_IDLE, self.accent())
                 }
             }
             State::Listening => (
@@ -539,7 +719,7 @@ impl App {
             State::Thinking => (
                 if (now / 400) % 2 == 0 { F_THINK_A } else { F_THINK_B },
                 CAP_THINK,
-                ACCENT,
+                self.accent(),
             ),
             State::Speaking => (
                 if (now / 220) % 2 == 0 { F_SPEAK_A } else { F_SPEAK_B },
@@ -549,35 +729,60 @@ impl App {
         }
     }
 
-    /// Everything that affects pixels, for redraw-on-change.
-    fn display_key(&self, now: u32) -> (u8, u16, u16, i16, bool, bool) {
-        let bob = if self.screen == Screen::Home
+    /// Everything that affects pixels, packed for redraw-on-change.
+    fn display_key(&self, now: u32) -> u64 {
+        let bob = self.screen == Screen::Home
             && self.state == State::Idle
             && !self.muted
-            && (now / 1400) % 2 == 1
-        {
-            3 // breathing bob
+            && (now / 1400) % 2 == 1;
+        let (frame, caption, halo) = self.face(now);
+        let game_t = if self.screen == Screen::Game {
+            self.game_end.saturating_sub(now) / 1000
         } else {
             0
         };
-        let (frame, caption, _) = self.face(now);
-        (self.screen as u8, frame, caption, bob, self.muted,
-         self.chan.cap_ready && self.state == State::Speaking)
+        (self.screen as u64)
+            | (frame as u64) << 3
+            | (caption as u64) << 8
+            | (halo as u64) << 13
+            | (bob as u64) << 29
+            | (self.muted as u64) << 30
+            | (self.chan.connected as u64) << 31
+            | (self.chan.cap_ready as u64) << 32
+            | (self.chan.cap_purpose as u64) << 33
+            | (self.chan.approval_id as u64) << 35
+            | (self.chan.hist_count as u64) << 43
+            | (self.q_count as u64) << 47
+            | (self.note_recording as u64) << 51
+            | (self.accent_idx as u64) << 52
+            | (self.timeout_idx as u64) << 54
+            | (self.mute_default as u64) << 56
+            | ((self.game_score as u64) & 63) << 57
+            | ((game_t as u64) & 63) << 0 // overlaps screen bits only in Game
+            ^ ((self.game_tx as u64) << 20)
+            ^ ((self.game_ty as u64) << 40)
+            ^ ((self.game_miss as u64) << 10)
     }
 
     fn draw(&self, api: &Api, now: u32) {
         api.rect(0, 0, W as u16, H as u16, BG);
         match self.screen {
             Screen::Home => self.draw_home(api, now),
-            Screen::History => self.draw_list(api, HIST_TITLE, HIST_BODY),
-            Screen::Notes => self.draw_list(api, NOTES_TITLE, NOTES_BODY),
+            Screen::History => self.draw_history(api),
+            Screen::Notes => self.draw_notes(api),
+            Screen::Approval => self.draw_approval(api),
+            Screen::Menu => self.draw_menu(api),
+            Screen::Game => self.draw_game(api, now),
+            Screen::Settings => self.draw_settings(api),
         }
+        self.draw_badges(api);
         (api.present)();
     }
 
     fn draw_home(&self, api: &Api, now: u32) {
         let (frame, caption, halo) = self.face(now);
-        let bob = self.display_key(now).3;
+        let bob = if self.state == State::Idle && !self.muted
+            && (now / 1400) % 2 == 1 { 3 } else { 0 };
         // halo disc behind avatar
         api.disc(W / 2, 218, 196, halo);
         api.disc(W / 2, 218, 191, HALO);
@@ -600,17 +805,12 @@ impl App {
         }
         // mute toggle, top-left corner
         api.disc(MUTE_CX, MUTE_CY, MUTE_R, HALO);
-        // speaker glyph: box + cone rows
+        // speaker glyph: box + cone; red slash when muted
         api.rect(MUTE_CX - 12, MUTE_CY - 4, 7, 9, WHITE);
-        let mut i = 0;
-        while i < 11 {
-            let half = 4 + i / 2;
-            api.rect(MUTE_CX - 5 + i, MUTE_CY - half, 1,
-                     (2 * half + 1) as u16, WHITE);
-            i += 1;
-        }
+        api.rect(MUTE_CX - 5, MUTE_CY - 6, 4, 13, WHITE);
+        api.rect(MUTE_CX - 1, MUTE_CY - 9, 4, 19, WHITE);
+        api.rect(MUTE_CX + 3, MUTE_CY - 12, 4, 25, WHITE);
         if self.muted {
-            // red slash over the speaker glyph
             let mut i = -15;
             while i <= 15 {
                 api.rect(MUTE_CX + i - 2, MUTE_CY - i - 2, 5, 5, RED);
@@ -619,20 +819,242 @@ impl App {
         }
     }
 
-    fn draw_list(&self, api: &Api, title: u16, body: u16) {
+    /// Blit the live bitmap in CAP_BUF (approval/history/transcript/
+    /// caption share the arena; screens are exclusive).  Right-aligned
+    /// when `right`, else centred, at top y.
+    fn blit_live(&self, api: &Api, y: i16, right: bool) {
+        let (w, h, fg) = (self.chan.cap_w, self.chan.cap_h, self.chan.cap_fg);
+        let x = if right { W - 16 - w as i16 } else { (W - w as i16) / 2 };
+        unsafe {
+            (api.blit_a4)(x, y, w, h, CAP_BUF.as_ptr().add(24), fg);
+        }
+    }
+
+    fn draw_badges(&self, api: &Api) {
+        if self.q_count > 0 {
+            let t = [b'Q', b'0' + self.q_count as u8];
+            api.bytes(14, 468, &t, ACCENT);
+        }
+        if !self.chan.connected && self.screen == Screen::Home {
+            api.text(169, 8, "OFFLINE", RED);
+        }
+    }
+
+    fn header(&self, api: &Api, title: u16) {
         api.rect(0, 0, W as u16, 76, HALO);
-        api.rect(0, 76, W as u16, 3, ACCENT);
+        api.rect(0, 76, W as u16, 3, self.accent());
         api.blit_right(title, 20);
-        api.blit_right(body, 104);
+    }
+    fn draw_history(&self, api: &Api) {
+        self.header(api, HIST_TITLE);
+        if self.chan.cap_ready && self.chan.cap_purpose == 2 {
+            // live-synced entries pushed by the phone (Vazirmatn bitmap)
+            self.blit_live(api, 120, true);
+            let mut t = *b"LIVE x0";
+            t[6] = b'0' + self.chan.hist_count.min(9);
+            api.bytes(14, 92, &t, GREEN);
+        } else {
+            api.blit_right(HIST_BODY, 104);
+        }
         api.blit_centered(HINT, 452);
+    }
+
+    fn draw_notes(&self, api: &Api) {
+        self.header(api, NOTES_TITLE);
+        if self.chan.cap_ready && self.chan.cap_purpose == 3 {
+            self.blit_live(api, 130, true); // phone transcript bitmap
+        } else {
+            api.blit_right(NOTES_BODY, 104);
+        }
+        // record button (bottom zone)
+        let (col, label) = if self.note_recording {
+            (RED, "STOP")
+        } else {
+            (GREEN, "REC NOTE")
+        };
+        api.rect(85, 408, 240, 64, HALO);
+        api.disc(125, 440, 16, col);
+        api.text(155, 432, label, WHITE);
+    }
+
+    fn draw_approval(&self, api: &Api) {
+        api.rect(24, 90, 362, 230, HALO);
+        api.rect(24, 90, 362, 4, ACCENT);
+        api.text(150, 112, "APPROVE?", ACCENT);
+        if self.chan.cap_ready && self.chan.cap_purpose == 1 {
+            self.blit_live(api, 180, false); // Persian card bitmap
+        }
+        // deny left (red), approve right (green, RTL-primary side)
+        api.rect(24, 356, 170, 96, RED);
+        api.text(72, 396, "NO", WHITE);
+        api.rect(216, 356, 170, 96, GREEN);
+        api.text(264, 396, "YES", WHITE);
+    }
+
+    fn draw_menu(&self, api: &Api) {
+        api.text(150, 36, "MENU", self.accent());
+        for (i, label) in ["NOTES", "GAME", "SETTINGS"].iter().enumerate() {
+            let y = 110 + i as i16 * 118;
+            api.rect(45, y, 320, 92, HALO);
+            api.rect(45, y, 6, 92, self.accent());
+            api.text(90, y + 38, label, WHITE);
+        }
+    }
+
+    fn draw_game(&self, api: &Api, now: u32) {
+        let left = self.game_end.saturating_sub(now) / 1000;
+        let mut t = *b"SCORE 00   00s";
+        t[6] = b'0' + (self.game_score / 10) as u8;
+        t[7] = b'0' + (self.game_score % 10) as u8;
+        t[11] = b'0' + (left / 10) as u8;
+        t[12] = b'0' + (left % 10) as u8;
+        api.bytes(28, 24, &t, WHITE);
+        api.text(14, 56, "X", RED); // exit corner
+        if left == 0 {
+            api.text(110, 230, "TIME UP", ACCENT);
+            api.text(78, 270, "TAP TO RESTART", MUTED);
+        } else {
+            api.disc(self.game_tx, self.game_ty, 42, self.accent());
+            api.disc(self.game_tx, self.game_ty, 18, WHITE);
+        }
+    }
+
+    fn draw_settings(&self, api: &Api) {
+        api.text(110, 36, "SETTINGS", self.accent());
+        api.text(14, 36, "X", RED);
+        let rows: [(&str, &str); 3] = [
+            ("ACCENT", ["ORANGE", "CYAN", "GREEN", "PINK"]
+                [(self.accent_idx & 3) as usize]),
+            ("CAPTION TIME", ["3s", "6s", "10s"]
+                [(self.timeout_idx % 3) as usize]),
+            ("MUTE DEFAULT", if self.mute_default { "ON" } else { "OFF" }),
+        ];
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let y = 110 + i as i16 * 118;
+            api.rect(45, y, 320, 92, HALO);
+            api.text(70, y + 18, label, MUTED);
+            api.text(70, y + 48, value, WHITE);
+            if i == 0 {
+                api.disc(330, y + 46, 20, self.accent());
+            }
+        }
+    }
+
+    fn start_talk(&mut self, api: &Api, hold: bool) {
+        let now = api.now();
+        if self.muted || !self.chan.connected {
+            self.error_until = now + 2000;
+            return;
+        }
+        self.chan.turn = self.chan.turn.wrapping_add(1);
+        self.chan.up_left = MIC_FRAMES;
+        self.chan.up_seq = 0;
+        self.chan.enc = Adpcm::new();
+        self.chan.sample_idx = 0;
+        self.chan.cap_ready = false;
+        self.chan.hold_mode = hold;
+        let start = [1u8, 0, 1, 30, 0, 0, 0, 0]; // ADPCM 8k mono
+        self.chan.send(api, F_PTT_START, 0, 0, &start);
+        self.state = State::Listening;
+    }
+
+    /// Press-again-to-end: stop the utterance early with true totals.
+    fn end_talk(&mut self, api: &Api) {
+        let frames = self.chan.up_seq;
+        let mut end = [0u8; 8];
+        end[0..2].copy_from_slice(&frames.to_le_bytes());
+        end[2..6].copy_from_slice(&(frames as u32 * 236).to_le_bytes());
+        end[6..8].copy_from_slice(&((frames as u32 * 236 / 8) as u16).to_le_bytes());
+        self.chan.send(api, F_PTT_STOP, 0, 0, &end);
+        self.chan.up_left = 0;
+        self.state = State::Thinking;
     }
 
     fn tap(&mut self, api: &Api, x: i16, y: i16) {
         let now = api.now();
-        if self.screen != Screen::Home {
-            self.screen = Screen::Home;
-            self.state = State::Idle;
-            return;
+        match self.screen {
+            Screen::Approval => {
+                if y >= 356 {
+                    let decision: u8 = if x >= 216 { 1 } else { 0 };
+                    let mut p = [0u8; 3];
+                    p[0..2].copy_from_slice(
+                        &self.chan.approval_id.to_le_bytes());
+                    p[2] = decision;
+                    self.chan.send(api, F_APPROVAL_DECISION, 0,
+                                   self.chan.approval_id, &p);
+                    self.chan.cap_ready = false;
+                    self.screen = Screen::Home;
+                    self.state = State::Idle;
+                }
+                return;
+            }
+            Screen::Menu => {
+                self.screen = match row_of(y) {
+                    0 => Screen::Notes,
+                    1 => {
+                        self.game_start(now);
+                        Screen::Game
+                    }
+                    _ => Screen::Settings,
+                };
+                return;
+            }
+            Screen::Game => {
+                if x < 70 && y < 100 {
+                    self.screen = Screen::Home;
+                } else if now >= self.game_end {
+                    self.game_start(now);
+                } else {
+                    let dx = (x - self.game_tx) as i32;
+                    let dy = (y - self.game_ty) as i32;
+                    if dx * dx + dy * dy <= 48 * 48 {
+                        self.game_score += 1;
+                        self.game_place();
+                    } else {
+                        self.game_miss += 1;
+                    }
+                }
+                return;
+            }
+            Screen::Settings => {
+                if x < 70 && y < 100 {
+                    self.screen = Screen::Home;
+                    return;
+                }
+                match row_of(y) {
+                    0 => self.accent_idx = (self.accent_idx + 1) & 3,
+                    1 => self.timeout_idx = (self.timeout_idx + 1) % 3,
+                    _ => {
+                        self.mute_default = !self.mute_default;
+                        self.muted = self.mute_default;
+                    }
+                }
+                self.save_store(api); // applied now + persisted
+                return;
+            }
+            Screen::Notes => {
+                if y >= 400 {
+                    // record toggle; offline => queue a note marker
+                    self.note_recording = !self.note_recording;
+                    if self.chan.connected {
+                        self.chan.send(api,
+                            if self.note_recording { F_NOTE_START }
+                            else { F_NOTE_STOP }, 0, 0, &[]);
+                    } else if self.note_recording {
+                        self.enqueue(api, 3, 0);
+                    }
+                } else {
+                    self.screen = Screen::Home;
+                    self.state = State::Idle;
+                }
+                return;
+            }
+            Screen::History => {
+                self.screen = Screen::Home;
+                self.state = State::Idle;
+                return;
+            }
+            Screen::Home => {}
         }
         // mute toggle corner target
         let dx = (x - MUTE_CX) as i32;
@@ -646,42 +1068,23 @@ impl App {
             return;
         }
         // phone-capability corners: top-right = phone camera,
-        // bottom-right = phone location/GPS (phone does the work)
+        // bottom-right = phone location/GPS (phone does the work).
+        // Store-and-forward: always queued (persisted), flushed in
+        // order when the link is up, removed on QUEUE_ACK.  Online
+        // this is immediate; offline it survives disconnect/relaunch.
         if x > 330 && (y < 70 || y > 432) {
-            if !self.chan.connected {
-                self.error_until = now + 2000;
-                return;
-            }
             let kind: u8 = if y < 70 { 1 } else { 2 };
             self.chan.phone_req = self.chan.phone_req.wrapping_add(1);
             let req = self.chan.phone_req;
-            let mut p = [0u8; 3];
-            p[0] = kind;
-            p[1..3].copy_from_slice(&req.to_le_bytes());
-            self.chan.send(api, F_PHONE_REQ, 0, req, &p);
+            self.enqueue(api, kind, req);
             return;
         }
         // big avatar tap target
         if y > 70 && y < 424 {
-            if self.muted || !self.chan.connected {
-                self.error_until = now + 2000;
-                return;
-            }
             match self.state {
-                State::Idle => {
-                    // start a turn: PTT_START, then mic frames stream
-                    // from poll_channel; PTT_STOP when done.
-                    self.chan.turn = self.chan.turn.wrapping_add(1);
-                    self.chan.up_left = MIC_FRAMES;
-                    self.chan.up_seq = 0;
-                    self.chan.enc = Adpcm::new();
-                    self.chan.sample_idx = 0;
-                    self.chan.cap_ready = false;
-                    let start = [1u8, 0, 1, 30, 0, 0, 0, 0]; // ADPCM 8k mono
-                    self.chan.send(api, F_PTT_START, 0, 0, &start);
-                    self.state = State::Listening;
-                }
-                State::Listening | State::Thinking | State::Speaking => {
+                State::Idle => self.start_talk(api, false),
+                State::Listening => self.end_talk(api), // press again = end
+                State::Thinking | State::Speaking => {
                     self.chan.send(api, F_PTT_CANCEL, 0, 0, &[0]);
                     self.chan.up_left = 0;
                     self.state = State::Idle; // tap cancels
@@ -694,6 +1097,16 @@ impl App {
     /// Returns true if display state may have changed.
     fn poll_channel(&mut self, api: &Api, now: u32) -> bool {
         let mut changed = false;
+        if self.chan.connected
+            && now.wrapping_sub(self.chan.last_rx) >= LINK_TIMEOUT_MS
+        {
+            // 15 s of silence: link down.  Queue mode from here;
+            // HELLOs resume so a returning phone resyncs + flushes.
+            self.chan.connected = false;
+            self.chan.cap_active = false;
+            changed = true;
+        }
+        self.flush_queue(api, now);
         if !self.chan.connected && now.wrapping_sub(self.chan.last_hello) >= 1500 {
             self.chan.last_hello = now;
             // HELLO: ver, max_frame u16, codec bitmap, rate bitmap
@@ -701,7 +1114,16 @@ impl App {
         }
         // simulated mic uplink, a few frames per loop for animation
         if self.state == State::Listening && self.chan.up_left > 0 {
-            for _ in 0..6 {
+            // hold-to-talk streams slower (1 frame / 2 polls) so
+            // press-again-to-end has a usable window before the
+            // simulated utterance completes on its own
+            self.chan.mic_div = !self.chan.mic_div;
+            let n = if self.chan.hold_mode {
+                if self.chan.mic_div { 1 } else { 0 }
+            } else {
+                3
+            };
+            for _ in 0..n {
                 if self.chan.up_left == 0 {
                     break;
                 }
@@ -739,13 +1161,16 @@ impl App {
                 }
                 continue;
             }
+            self.chan.last_rx = now;
             let (ftype, flags) = (frame[0], frame[1]);
             let seq = u16::from_le_bytes([frame[4], frame[5]]);
             let payload = &frame[8..8 + plen];
             match ftype {
                 F_HELLO => {
-                    // host (re)connected: resync, drop partial turn
+                    // host (re)connected: resync, drop partial turn.
+                    // Queue flush resumes from poll_channel head.
                     self.chan.connected = true;
+                    self.q_sent_at = 0;
                     self.chan.cap_active = false;
                     self.chan.up_left = 0;
                     if self.state != State::Idle {
@@ -756,6 +1181,35 @@ impl App {
                 }
                 F_HELLO_ACK => {
                     self.chan.connected = true;
+                    self.q_sent_at = 0;
+                    changed = true;
+                }
+                F_QUEUE_ACK => {
+                    if payload.len() >= 2 && self.q_count > 0 {
+                        let qseq = u16::from_le_bytes(
+                            [payload[0], payload[1]]);
+                        if qseq == self.queue[0].qseq {
+                            for i in 1..self.q_count {
+                                self.queue[i - 1] = self.queue[i];
+                            }
+                            self.q_count -= 1;
+                            self.q_sent_at = 0;
+                            self.save_store(api);
+                            changed = true;
+                        }
+                    }
+                }
+                F_APPROVAL_REQ => {
+                    if payload.len() >= 2 {
+                        self.chan.approval_id =
+                            u16::from_le_bytes([payload[0], payload[1]]);
+                    }
+                    changed = true;
+                }
+                F_HISTORY_META => {
+                    if !payload.is_empty() {
+                        self.chan.hist_count = payload[0];
+                    }
                     changed = true;
                 }
                 F_PHONE_RESP => {
@@ -779,7 +1233,7 @@ impl App {
                         Some(1) => self.state = State::Thinking,
                         Some(2) => {
                             self.state = State::Speaking;
-                            self.deadline = now + 6000;
+                            self.deadline = now + self.caption_timeout();
                         }
                         Some(3) => self.state = State::Idle,
                         Some(4) => {
@@ -794,8 +1248,23 @@ impl App {
                     let was_ready = self.chan.cap_ready;
                     self.chan.caption_chunk(api, seq, flags, payload);
                     if self.chan.cap_ready && !was_ready {
-                        self.state = State::Speaking;
-                        self.deadline = now + 6000;
+                        match self.chan.cap_purpose {
+                            1 => {
+                                // approval card pops over everything
+                                self.screen = Screen::Approval;
+                                self.state = State::Idle;
+                            }
+                            2 => {} // history: shown on swipe-down
+                            3 => {
+                                self.screen = Screen::Notes;
+                                self.note_recording = false;
+                            }
+                            _ => {
+                                self.state = State::Speaking;
+                                self.deadline =
+                                    now + self.caption_timeout();
+                            }
+                        }
                     }
                     changed = true;
                 }
@@ -848,7 +1317,7 @@ impl App {
         } else if dy > 0 {
             self.screen = Screen::History; // swipe down
         } else {
-            self.screen = Screen::Notes; // swipe up
+            self.screen = Screen::Menu; // swipe up: notes/game/settings
         }
     }
 
@@ -874,14 +1343,46 @@ fn main(api: &Api) -> i32 {
         deadline: 0,
         error_until: 0,
         chan: Chan::new(),
+        accent_idx: 0,
+        timeout_idx: 1,
+        mute_default: false,
+        queue: [QItem { qseq: 0, kind: 0, arg: 0 }; Q_MAX],
+        q_count: 0,
+        next_qseq: 1,
+        q_sent_at: 0,
+        note_recording: false,
+        game_score: 0,
+        game_miss: 0,
+        game_tx: 205,
+        game_ty: 280,
+        game_end: 0,
+        game_rng: 1,
     };
+    app.load_store(api); // settings + offline queue survive relaunch
     let mut last_key = None;
-    let mut down: Option<(i16, i16)> = None;
+    // x,y start; cx,cy current; since; hold_fired
+    let mut down: Option<(i16, i16, i16, i16, u32, bool)> = None;
     loop {
         let now = api.now();
         app.tick(now);
         if app.poll_channel(api, now) {
             last_key = None;
+        }
+        // hold-to-talk: avatar held >=500 ms starts the conversation
+        // (Charm main-button model); tap again ends it.  Side button
+        // remains the clean exit (stock nav owns it, see header).
+        if let Some((hx, hy, cx, cy, since, fired)) = down {
+            // still finger only: a swipe must not trigger hold-talk
+            if !fired && now.wrapping_sub(since) >= 500
+                && (cx - hx).abs() <= 24 && (cy - hy).abs() <= 24
+                && app.screen == Screen::Home
+                && app.state == State::Idle
+                && hy > 70 && hy < 424 && hx > 60 && hx < 350
+            {
+                app.start_talk(api, true);
+                down = Some((hx, hy, cx, cy, since, true));
+                last_key = None;
+            }
         }
         let key = app.display_key(now);
         if last_key != Some(key) {
@@ -907,12 +1408,21 @@ fn main(api: &Api) -> i32 {
                     _ => {}
                 }
             },
-            TOUCH_DOWN => down = Some((e.x, e.y)),
+            TOUCH_DOWN => down = Some((e.x, e.y, e.x, e.y, api.now(), false)),
+            TOUCH_MOVE => {
+                if let Some(d) = &mut down {
+                    d.2 = e.x;
+                    d.3 = e.y;
+                }
+            }
             TOUCH_UP => {
-                if let Some((dx0, dy0)) = down.take() {
+                if let Some((dx0, dy0, _, _, _, hold_fired)) = down.take() {
                     let dx = e.x - dx0;
                     let dy = e.y - dy0;
-                    if dy.abs() > 70 && dx.abs() < 90 {
+                    if hold_fired {
+                        // release after hold-talk: keep listening
+                        // until tap-again-to-end
+                    } else if dy.abs() > 70 && dx.abs() < 90 {
                         app.swipe(dy);
                     } else if dx.abs() <= 24 && dy.abs() <= 24 {
                         app.tap(api, e.x, e.y);
@@ -931,7 +1441,7 @@ pub unsafe extern "C" fn _start(api: *const Api) -> i32 {
         return -2;
     }
     let api = unsafe { &*api };
-    if api.abi != 1 || api.abi_minor < 1 {
+    if api.abi != 1 || api.abi_minor < 2 { // need retained store
         return -2;
     }
     main(api)

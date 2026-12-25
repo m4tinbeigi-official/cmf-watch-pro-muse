@@ -31,6 +31,8 @@ class PhoneStub:
         self.turn = 0
         self.inbox = []       # decoded frames not yet consumed
         self.bad_frames = 0
+        self.queue_log = []   # (qseq, kind, arg) in arrival order
+        self._queue_seen = set()
 
     def close(self):
         self.mb.close()
@@ -46,6 +48,14 @@ class PhoneStub:
                 continue
             if frame[0] == wire.PHONE_REQ:
                 self._phone_req(frame)
+                continue
+            if frame[0] == wire.QUEUE_ITEM:
+                self._queue_item(frame)
+                continue
+            if frame[0] == wire.HELLO:
+                # opportunistic reconnect (watch re-HELLOs after a
+                # >15 s silence marks the link down)
+                self.send(wire.HELLO_ACK, 0, bytes([1, 128, 0, 1, 1]))
                 continue
             self.inbox.append(frame)
         return self.inbox
@@ -67,6 +77,26 @@ class PhoneStub:
             self.log(f"stub: PHONE_REQ location req={req} -> placeholder "
                      f"accuracy=25m, coords withheld (stub)")
         self.send(wire.PHONE_RESP, req, payload)
+
+    def _queue_item(self, frame):
+        """Store-and-forward item from the watch offline queue.
+        ACK every transmission (watch retries until ACK); act only
+        on first sight of a qseq.  Camera/location kinds get the
+        same placeholder PHONE_RESP as a direct PHONE_REQ."""
+        qseq, kind, arg = struct.unpack_from("<HBH", frame[4])
+        self.send(wire.QUEUE_ACK, qseq, struct.pack("<H", qseq))
+        if qseq in self._queue_seen:
+            self.log(f"stub: QUEUE_ITEM qseq={qseq} duplicate, re-ACKed")
+            return
+        self._queue_seen.add(qseq)
+        self.queue_log.append((qseq, kind, arg))
+        names = {1: "camera", 2: "location", 3: "note"}
+        self.log(f"stub: QUEUE_ITEM qseq={qseq} kind={names.get(kind, kind)}"
+                 f" arg={arg} -> ACK (#{len(self.queue_log)} flushed)")
+        if kind in (1, 2):
+            fake = (wire.PHONE_REQ, 0, frame[2], arg,
+                    bytes([kind]) + struct.pack("<H", arg))
+            self._phone_req(fake)
 
     def wait_frame(self, types, timeout=30.0, keep_others=True):
         deadline = time.time() + timeout
@@ -124,7 +154,7 @@ class PhoneStub:
 
     # -- reliable caption push --------------------------------------
     def send_caption(self, record: bytes, drop_seq=None, corrupt_seq=None,
-                     window=8, ack_timeout=1.5, timeout=60.0):
+                     window=8, ack_timeout=1.5, timeout=60.0, purpose=0):
         """Reliable stream of a MUB1 record.  drop_seq/corrupt_seq are
         fault-injection for the robustness test (first transmission
         only).  Returns stats dict."""
@@ -138,7 +168,8 @@ class PhoneStub:
             chunks.append(rest[i:i + wire.PAYLOAD_MAX])
         n = len(chunks)
         frames = [wire.encode(wire.CAPTION, self.turn, seq, chunks[seq],
-                              wire.FLAG_LAST if seq == n - 1 else 0)
+                              (purpose << 1) |
+                              (wire.FLAG_LAST if seq == n - 1 else 0))
                   for seq in range(n)]
         acked = [False] * n
         sent_once = [False] * n
@@ -221,11 +252,35 @@ class PhoneStub:
         stats["seconds"] = round(time.time() - t0, 3)
         stats["bytes_on_wire"] = sum(len(f) for f in frames) + \
             stats["retransmissions"] * (10 + wire.PAYLOAD_MAX)
-        self.log(f"stub: caption delivered {len(record)}B in {n} chunks, "
+        self.log(f"stub: caption purpose={purpose} delivered {len(record)}B in {n} chunks, "
                  f"{stats['transmissions']} transmissions "
                  f"({stats['retransmissions']} retrans), "
                  f"{stats['seconds']}s")
         return stats
+
+    # -- parity: approvals / history / notes -------------------------
+    def send_approval(self, approval_id, record, kind=1):
+        self.send(wire.APPROVAL_REQ, approval_id,
+                  struct.pack("<HB", approval_id, kind))
+        self.log(f"stub: APPROVAL_REQ id={approval_id} kind={kind}, "
+                 f"sending card bitmap")
+        return self.send_caption(record, purpose=wire.PURPOSE_APPROVAL)
+
+    def wait_decision(self, approval_id, timeout=30.0):
+        f = self.wait_frame({wire.APPROVAL_DECISION}, timeout)
+        aid, decision = struct.unpack_from("<HB", f[4])
+        assert aid == approval_id, (aid, approval_id)
+        self.log(f"stub: APPROVAL_DECISION id={aid} "
+                 f"decision={'APPROVE' if decision else 'DENY'}")
+        return decision
+
+    def send_history(self, count, record):
+        self.send(wire.HISTORY_META, 0, bytes([count]))
+        self.log(f"stub: HISTORY_META count={count}, sending bitmap")
+        return self.send_caption(record, purpose=wire.PURPOSE_HISTORY)
+
+    def send_transcript(self, record):
+        return self.send_caption(record, purpose=wire.PURPOSE_TRANSCRIPT)
 
     def send_state(self, state, timeout=15.0):
         """STATE is reliable control: retransmit until ACKed."""

@@ -258,8 +258,15 @@ def main():
         base = install_nor(pkg, "nor-chan-base.bin",
                            BUILD / "muse-charm.wp2app")
         run([sys.executable, HERE / "inject-fat.py", base,
-             BUILD / "nor-chan.bin", ROOT / "phone-stub/out/W1DAT.BIN",
+             BUILD / "nor-chan-tmp.bin", ROOT / "phone-stub/out/W1DAT.BIN",
              "W1DAT.BIN"])
+        # W1STOR.BIN: preallocated 4 KiB retained-store file (queue +
+        # settings); loader writes the blob into its own clusters via
+        # the uncached XIP alias.  See channel/PARITY-NOTES.md.
+        (BUILD / "W1STOR.BIN").write_bytes(bytes(4096))
+        run([sys.executable, HERE / "inject-fat.py",
+             BUILD / "nor-chan-tmp.bin", BUILD / "nor-chan.bin",
+             BUILD / "W1STOR.BIN", "W1STOR.BIN"])
         print(f"nor-chan.bin: {(BUILD / 'nor-chan.bin').stat().st_size} B "
               f"sha256 {sha256(BUILD / 'nor-chan.bin')}")
     if what == "charm":

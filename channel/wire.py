@@ -29,6 +29,19 @@ CAPTION, ACK = 0x40, 0x41
 # PHONE_REQ payload: kind u8 (1=camera, 2=location), req_id u16
 # PHONE_RESP payload: kind u8, req_id u16, status u8, metadata...
 PHONE_REQ, PHONE_RESP = 0x50, 0x51
+# parity additions (0x60+ range, see channel/PARITY-NOTES.md):
+# APPROVAL_REQ p->w: id u16, kind u8; card bitmap follows as CAPTION
+#   stream with purpose=1 in flags bits1-2. APPROVAL_DECISION w->p:
+#   id u16, decision u8 (1 approve, 0 deny).
+# HISTORY_META p->w: count u8; bitmap follows as CAPTION purpose=2.
+# NOTE_START/NOTE_STOP w->p; transcript = CAPTION purpose=3.
+# QUEUE_ITEM w->p: qseq u16, kind u8 (1 camera,2 location,3 note),
+#   arg u16. QUEUE_ACK p->w: qseq u16. Store-and-forward, in order.
+APPROVAL_REQ, APPROVAL_DECISION = 0x60, 0x61
+HISTORY_META, NOTE_START, NOTE_STOP = 0x63, 0x64, 0x65
+QUEUE_ITEM, QUEUE_ACK = 0x66, 0x67
+PURPOSE_CAPTION, PURPOSE_APPROVAL = 0, 1
+PURPOSE_HISTORY, PURPOSE_TRANSCRIPT = 2, 3
 FLAG_LAST = 0x01
 
 NAMES = {0x01: "HELLO", 0x02: "HELLO_ACK", 0x10: "PTT_START",
@@ -36,7 +49,10 @@ NAMES = {0x01: "HELLO", 0x02: "HELLO_ACK", 0x10: "PTT_START",
          0x20: "STATE", 0x23: "TTS_START", 0x24: "AUDIO_DOWN",
          0x25: "TTS_END", 0x26: "PLAY_DONE", 0x30: "ERROR",
          0x31: "PING", 0x32: "PONG", 0x40: "CAPTION", 0x41: "ACK", 0x50: "PHONE_REQ",
-         0x51: "PHONE_RESP"}
+         0x51: "PHONE_RESP", 0x60: "APPROVAL_REQ",
+         0x61: "APPROVAL_DECISION", 0x63: "HISTORY_META",
+         0x64: "NOTE_START", 0x65: "NOTE_STOP",
+         0x66: "QUEUE_ITEM", 0x67: "QUEUE_ACK"}
 
 
 def crc16(data: bytes) -> int:

@@ -12,6 +12,6 @@ bench = false
 
 [profile.release]
 panic = "abort"
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1

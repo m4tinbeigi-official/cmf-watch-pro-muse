@@ -56,6 +56,8 @@ struct app_event {
 };
 #define EV_TOUCH_DOWN 1
 #define EV_TOUCH_UP   2
+#define EV_TOUCH_MOVE 3
+#define LV_EVENT_PRESSING 2 /* LVGL8: PRESSED=1 PRESSING=2 RELEASED=8 */
 #define EV_BUTTON     4
 #define EV_PAUSE      5
 #define EV_RESUME     6
@@ -84,7 +86,9 @@ struct api_table {
     void *blit_a4;      /* +72, private extension (table minor 1) */
     void *data_blit;    /* +76 */
     void *data_info;    /* +80 */
-};  /* 84 bytes; first 72 unchanged from ABI 1.0 */
+    void *store_read;   /* +84 retained store (queue/settings) */
+    void *store_write;  /* +88 */
+};  /* 92 bytes; first 72 unchanged from ABI 1.0 */
 
 struct img_dsc {
     u32 header;         /* cf | w<<10 | h<<21, cf=4 TRUE_COLOR */
@@ -682,6 +686,105 @@ static i32 api_recv_msg(u8 *buf, u32 cap, u32 timeout_ms)
     }
 }
 
+/* ---------------- retained store (queue + settings) ----------------
+ *
+ * Stock FS write is not safely reachable: whether the FAT app volume
+ * mounts at /NOR:/ for fs_open is unproven (notes-stock-app.md) and
+ * no FS/KV entry points are pinned.  A PSRAM retained blob was tried
+ * first and FAILED: the mailbox region is clobbered between app
+ * launches (guest_epoch resets to 1 on relaunch, parity run
+ * 2026-12-25), so PSRAM does not survive exit/relaunch here.
+ *
+ * What works in the emulator: a preallocated file W1STOR.BIN (4 KiB,
+ * injected at build time) in the NOR app volume.  The loader locates
+ * its first cluster via the same read-only FAT parse as W1DAT.BIN,
+ * then reads/writes the blob inside that file's own clusters through
+ * the uncached XIP alias (fat_base + 0x4000000).  Emulator NOR is
+ * RAM-backed, so guest writes persist across app exit/relaunch and
+ * stub disconnect; they do NOT persist across QEMU restart (the NOR
+ * image file on the host is never touched -- no host-file faking),
+ * and on physical hardware XIP writes would not program flash: real
+ * persistence still needs the stock FS/KV write path.  FAT metadata
+ * is never modified; writes are bounded to <=64 B at file offset 0.
+ * Layout: +0 magic 'MRT1', +4 len u32 (<=64), +8 byte-sum cksum,
+ * +16 data[64].  App owns the blob format. */
+#define STORE_MAGIC 0x3154524du /* 'MRT1' LE */
+#define STORE_MAX 64u
+static volatile u8 *store_base; /* uncached XIP addr of W1STOR.BIN */
+static u8 store_tried;
+
+static volatile u8 *store_resolve(void)
+{
+    if (store_base || store_tried)
+        return store_base;
+    store_tried = 1;
+    struct fat_vol vol;
+    if (!S.ctx || fat_parse(S.ctx->fat_base, &vol))
+        return NULL;
+    u16 first;
+    u32 size;
+    if (fat_find(&vol, "W1STOR  BIN", &first, &size) ||
+        first < 2 || size < 128)
+        return NULL;
+    u32 off = vol.data_off + (u32)(first - 2) * vol.cluster_bytes;
+    store_base = (volatile u8 *)(S.ctx->fat_base + 0x4000000u + off);
+    return store_base;
+}
+
+static u32 store_word(volatile u8 *b, u32 off)
+{
+    return (u32)b[off] | ((u32)b[off + 1] << 8) |
+           ((u32)b[off + 2] << 16) | ((u32)b[off + 3] << 24);
+}
+
+static void store_put_word(volatile u8 *b, u32 off, u32 v)
+{
+    b[off] = (u8)v;
+    b[off + 1] = (u8)(v >> 8);
+    b[off + 2] = (u8)(v >> 16);
+    b[off + 3] = (u8)(v >> 24);
+}
+
+static i32 api_store_read(u8 *buf, u32 cap)
+{
+    if (!buf || !cap)
+        return -1;
+    volatile u8 *b = store_resolve();
+    if (!b || store_word(b, 0) != STORE_MAGIC)
+        return 0;
+    u32 len = store_word(b, 4);
+    if (len > STORE_MAX || len > cap)
+        return -2;
+    u32 sum = 0;
+    for (u32 i = 0; i < len; i++) {
+        buf[i] = b[16 + i];
+        sum += buf[i];
+    }
+    if (sum != store_word(b, 8))
+        return -3;
+    return (i32)len;
+}
+
+static i32 api_store_write(const u8 *buf, u32 len)
+{
+    if (!buf || len > STORE_MAX)
+        return -1;
+    volatile u8 *b = store_resolve();
+    if (!b)
+        return -2;
+    u32 sum = 0;
+    for (u32 i = 0; i < len; i++) {
+        b[16 + i] = buf[i];
+        sum += buf[i];
+    }
+    store_put_word(b, 4, len);
+    store_put_word(b, 8, sum);
+    mb_barrier();
+    store_put_word(b, 0, STORE_MAGIC);
+    mb_barrier();
+    return (i32)len;
+}
+
 /* ---------------- Api table functions ---------------- */
 
 static void api_present(void) { S.dirty = 1; }
@@ -712,7 +815,7 @@ static void build_api(void)
     struct api_table *a = &S.api;
     mem_zero(a, sizeof(*a));
     a->abi = 1;
-    a->abi_minor = 1;   /* private extension below; package header
+    a->abi_minor = 2;   /* +84/+88 retained store added (minor 2) */   /* private extension below; package header
                          * abi_minor stays 0 (validator requirement).
                          * Old apps check only abi==1 and ignore this. */
     a->width = FB_W;
@@ -736,6 +839,8 @@ static void build_api(void)
     a->blit_a4 = (void *)fb_blit_a4;
     a->data_blit = (void *)api_data_blit;
     a->data_info = (void *)api_data_info;
+    a->store_read = (void *)api_store_read;
+    a->store_write = (void *)api_store_write;
 }
 
 /* ---------------- LVGL glue (UI thread) ---------------- */
@@ -820,6 +925,8 @@ static void touch_cb(void *event)
 #else
     if (code == LV_EVENT_PRESSED)
         queue_push(EV_TOUCH_DOWN, (i16)x, (i16)y);
+    else if (code == LV_EVENT_PRESSING)
+        queue_push(EV_TOUCH_MOVE, (i16)x, (i16)y);
     else if (code == LV_EVENT_RELEASED)
         queue_push(EV_TOUCH_UP, (i16)x, (i16)y);
 #endif
@@ -851,6 +958,7 @@ static int create_display(void)
                              LV_OBJ_FLAG_SCROLL_MOMENTUM |
                              LV_OBJ_FLAG_GESTURE_BUBBLE);
     LV_OBJ_ADD_EVENT_CB(S.img, (void *)touch_cb, LV_EVENT_PRESSED, NULL);
+    LV_OBJ_ADD_EVENT_CB(S.img, (void *)touch_cb, LV_EVENT_PRESSING, NULL);
     LV_OBJ_ADD_EVENT_CB(S.img, (void *)touch_cb, LV_EVENT_RELEASED, NULL);
     S.timer = LV_TIMER_CREATE((void *)timer_cb, 20, NULL);
     if (!S.timer)

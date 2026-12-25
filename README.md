@@ -28,24 +28,24 @@ Legend: ✅ proven in emulator · 🟡 designed/simulated, not end-to-end ·
 |---|---|---|
 | Full-screen animated avatar, always on screen | Original scientist avatar, 10 frames: idle/blink/listening/thinking/speaking/muted/error | ✅ |
 | Tap screen to mute | Corner-tap mute (centre tap starts talking) | ✅ |
-| Swipe down: conversation history | Persian history screen; live caption push over phone channel proven in emulator, history sync not yet | ✅ UI · 🟡 sync |
-| Swipe up: notes app | Notes screen; real recording/transcription via phone STT not built | ✅ UI · 🔴 |
+| Swipe down: conversation history | Persian history screen; stub pushes live entries over channel, shown on swipe-down (batch bitmap, 3 entries proven) | ✅ emulator |
+| Swipe up: notes app | Notes start/stop from watch over channel, stub returns transcript caption; real recording/STT is phone-side, not built | ✅ flow · 🟡 STT |
 | Persian/RTL captions | Phone renders Vazirmatn + HarfBuzz, watch blits bitmaps; joining/digits verified | ✅ (Charm has no equivalent claim) |
-| Hold main button to talk, press again to end | Tap avatar today; side button is exit. Button intercept not done | 🟡 |
+| Hold main button to talk, press again to end | Side-button intercept blocked (stock nav owns it, evidence in PARITY.md); fallback proven: hold avatar ≥500 ms = start, tap = end, side button = clean exit | 🟡 |
 | Voice conversation (mic + speaker) | Full turn proven in emulator over phone channel (simulated mic, ADPCM up/down, caption, CRC-matched playback); real mic/speaker capture in loader unproven | 🟡 |
 | Choose name, look, voice; learns preferences | Custom avatar frames phone-side; name/voice choice and learning live in Muse/phone, not built | 🟡 |
-| Background tasks that check back (price/ticket watching) | Muse-side capability; watch push/notification path needs the phone channel (in progress) | 🟡 |
-| Reminders, calendar, email, purchases, Spotify by voice | Backend/phone capabilities; no watch approval UI yet | 🟡 |
-| Approvals before spending/posting/sending; activity review; per-app permissions | Not built; possible as watch cards + phone settings | 🔴 |
-| Swipe up: minigames / fidget toy | Not built; trivial canvas app on our loader | 🔴 |
+| Background tasks that check back (price/ticket watching) | Muse-side capability; watch push path (caption + approval card) proven against stub; real backend bridge not built | 🟡 |
+| Reminders, calendar, email, purchases, Spotify by voice | Backend/phone capabilities; watch approval-card UI now proven in emulator | 🟡 |
+| Approvals before spending/posting/sending; activity review; per-app permissions | Persian approval card over channel, approve + deny both proven; activity review/per-app permissions not built | ✅ card · 🔴 review |
+| Swipe up: minigames / fidget toy | Tap-the-disc game in swipe-up menu, 30 s timer + score, proven in emulator | ✅ |
 | Spaces opened from history or by asking | Not built; phone/backend dependent | 🔴 |
-| Settings (brightness, themes, timeout, airplane mode) | Stock watch settings exist; no in-app settings | 🔴 |
-| Offline queue, syncs when back online | Seq/ACK/retransmit + disconnect/reconnect resync proven in emulator; persistent on-watch queue not built | 🟡 |
+| Settings (brightness, themes, timeout, airplane mode) | In-app settings: accent theme, caption timeout, mute default — applied + persisted across relaunch in emulator; brightness/airplane stay stock | ✅ emulator |
+| Offline queue, syncs when back online | Queue proven: composed offline, survived exit/relaunch, flushed in order with ACKs; store is emulator NOR-volume file — physical flash persistence unproven | ✅ emulator · 🟡 hardware |
 | Fingerprint unlock built into main button | No fingerprint sensor. Workaround: phone unlock or watch PIN | ⛔ |
 | Front 5 MP + rear 9 MP cameras, visual questions (double-press) | No camera. Phone-camera request protocol + stub placeholder implemented; real capture via companion app pending | ⛔ watch · 🟡 phone |
 | Standalone 5G (12 months Verizon included), works without phone | No cellular. BLE to phone; phone provides internet/VPN | ⛔ |
 | Wi-Fi 6 | No Wi-Fi. Phone provides connectivity | ⛔ |
-| Bluetooth audio to earbuds/glasses | Stock BT calling exists; loader BT-audio unknown. Phone can route audio instead | 🔴 |
+| Bluetooth audio to earbuds/glasses | Stock BT calling exists; loader BT-audio unknown. Phone can route audio instead. BLE stack RE done: own GATT service feasible, MTU cap 247 (see BLE.md) | 🔴 |
 | GPS | WP1 has multi-system GPS in stock firmware (not exposed to loader); phone-GPS request protocol + stub placeholder implemented | 🟡 phone |
 | Display: 2" OLED 466×466, up to 2,000 nits | 1.96" AMOLED 410×502, 600 nits, AOD — close enough for avatar UI | ✅ comparable |
 | Battery: up to 24 h | Stock WP1 rated ~13 days typical; our app's drain unmeasured | 🟡 |
@@ -54,14 +54,18 @@ Legend: ✅ proven in emulator · 🟡 designed/simulated, not end-to-end ·
 | Carry strap / keychain pebble form | It's a watch: worn on wrist, plus stock fitness/health apps Charm lacks | ✅ different form |
 | Price $299 + paid cellular after year 1 | Watch you already own; no subscription | ✅ |
 
-**Score:** of 27 capabilities checked — 7 ✅ (incl. comparable/better
-hardware), 2 with UI done but live sync/recording incomplete, 7 🟡
-designed/simulated or backend-dependent, 6 🔴 missing but buildable,
+**Score:** of 27 capabilities checked — 8 ✅, 5 ✅-partial (proven in
+emulator, hardware/backend remainder noted), 7 🟡 designed/simulated or
+backend-dependent, 2 🔴 missing but buildable (Spaces, BT audio),
 5 ⛔ impossible on WP1 hardware (fingerprint, cameras, 5G, Wi-Fi, volume
-buttons), each with a phone workaround except fingerprint. Update
+buttons), each with a phone workaround except fingerprint. Updates
 2026-12-25 late: loader↔phone channel proven end-to-end in the emulator
-(live Vazirmatn caption push, full voice turn, drop/corrupt recovery,
-reconnect resync; see [CHANNEL.md](CHANNEL.md)).
+([CHANNEL.md](CHANNEL.md)); parity stage closed approval cards, history
+sync, notes flow, offline queue, minigame and settings in the emulator,
+side-button intercept documented as blocked with hold-avatar fallback;
+stock BLE stack reverse-engineered — own GATT service feasible via stock
+APIs, MTU cap 247, single-central coexistence constraint ([BLE.md](BLE.md),
+[PARITY.md](PARITY.md)).
 **Nothing above is proven on physical hardware yet**; the ✅ rows are
 emulator screenshots/logs in this repo's docs.
 
@@ -86,7 +90,13 @@ emulator screenshots/logs in this repo's docs.
   mailbox transport (virtual BLE was impractical): live caption push,
   tap-to-talk voice turn, retransmit after drop/corruption, reconnect
   resync, phone camera/GPS request messages. On hardware only the loader
-  transport shim changes to BLE GATT; stock BLE stack RE is next.
+  transport shim changes to BLE GATT (stack RE in [BLE.md](BLE.md):
+  own service feasible, MTU 247, companion replaces Nothing X as the
+  single connected central).
+- **Parity features** ([PARITY.md](PARITY.md), `channel/run_parity.py`):
+  approval cards, live history, notes flow, offline queue, minigame,
+  settings — all emulator-proven; hold-avatar talk fallback (side-button
+  intercept blocked by stock nav).
 
 ## Layout
 
@@ -97,6 +107,8 @@ emulator screenshots/logs in this repo's docs.
 | `REVERSE.md` | Patch + loader design, addresses, evidence |
 | `VOICE.md` | Vazirmatn pipeline, Charm parity, voice design |
 | `CHANNEL.md` / `channel/` | Loader↔phone messaging: wire protocol, stub, emulator proof |
+| `BLE.md` / `channel/ble/` | Stock BLE stack RE: GATT entry points, MTU 247, pairing/coexistence, unproven shim skeleton |
+| `PARITY.md` | Charm parity stage: what closed, what remains, next step |
 | `reverse/` | Shim, loader, Charm/Farsi apps, build + emulator harness, RE notes |
 | `phone-stub/` | Vazirmatn renderer, avatar frames, voice host stub |
 | `voice/` | Audio route analysis, protocol spec, simulation |
