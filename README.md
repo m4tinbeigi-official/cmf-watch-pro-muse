@@ -28,11 +28,11 @@ Legend: ✅ proven in emulator · 🟡 designed/simulated, not end-to-end ·
 |---|---|---|
 | Full-screen animated avatar, always on screen | Original scientist avatar, 10 frames: idle/blink/listening/thinking/speaking/muted/error | ✅ |
 | Tap screen to mute | Corner-tap mute (centre tap starts talking) | ✅ |
-| Swipe down: conversation history | Persian history screen, Vazirmatn bitmaps | ✅ UI · 🔴 live sync |
+| Swipe down: conversation history | Persian history screen; live caption push over phone channel proven in emulator, history sync not yet | ✅ UI · 🟡 sync |
 | Swipe up: notes app | Notes screen; real recording/transcription via phone STT not built | ✅ UI · 🔴 |
 | Persian/RTL captions | Phone renders Vazirmatn + HarfBuzz, watch blits bitmaps; joining/digits verified | ✅ (Charm has no equivalent claim) |
 | Hold main button to talk, press again to end | Tap avatar today; side button is exit. Button intercept not done | 🟡 |
-| Voice conversation (mic + speaker) | Protocol + host simulation done (IMA-ADPCM over BLE GATT); loader mic capture/speaker playback unproven | 🟡 |
+| Voice conversation (mic + speaker) | Full turn proven in emulator over phone channel (simulated mic, ADPCM up/down, caption, CRC-matched playback); real mic/speaker capture in loader unproven | 🟡 |
 | Choose name, look, voice; learns preferences | Custom avatar frames phone-side; name/voice choice and learning live in Muse/phone, not built | 🟡 |
 | Background tasks that check back (price/ticket watching) | Muse-side capability; watch push/notification path needs the phone channel (in progress) | 🟡 |
 | Reminders, calendar, email, purchases, Spotify by voice | Backend/phone capabilities; no watch approval UI yet | 🟡 |
@@ -40,13 +40,13 @@ Legend: ✅ proven in emulator · 🟡 designed/simulated, not end-to-end ·
 | Swipe up: minigames / fidget toy | Not built; trivial canvas app on our loader | 🔴 |
 | Spaces opened from history or by asking | Not built; phone/backend dependent | 🔴 |
 | Settings (brightness, themes, timeout, airplane mode) | Stock watch settings exist; no in-app settings | 🔴 |
-| Offline queue, syncs when back online | Protocol has seq/ack design; not implemented end-to-end | 🔴 |
+| Offline queue, syncs when back online | Seq/ACK/retransmit + disconnect/reconnect resync proven in emulator; persistent on-watch queue not built | 🟡 |
 | Fingerprint unlock built into main button | No fingerprint sensor. Workaround: phone unlock or watch PIN | ⛔ |
-| Front 5 MP + rear 9 MP cameras, visual questions (double-press) | No camera. Workaround: phone camera, ask from watch | ⛔ |
+| Front 5 MP + rear 9 MP cameras, visual questions (double-press) | No camera. Phone-camera request protocol + stub placeholder implemented; real capture via companion app pending | ⛔ watch · 🟡 phone |
 | Standalone 5G (12 months Verizon included), works without phone | No cellular. BLE to phone; phone provides internet/VPN | ⛔ |
 | Wi-Fi 6 | No Wi-Fi. Phone provides connectivity | ⛔ |
 | Bluetooth audio to earbuds/glasses | Stock BT calling exists; loader BT-audio unknown. Phone can route audio instead | 🔴 |
-| GPS | WP1 has multi-system GPS in stock firmware; not exposed to our loader yet | 🔴 |
+| GPS | WP1 has multi-system GPS in stock firmware (not exposed to loader); phone-GPS request protocol + stub placeholder implemented | 🟡 phone |
 | Display: 2" OLED 466×466, up to 2,000 nits | 1.96" AMOLED 410×502, 600 nits, AOD — close enough for avatar UI | ✅ comparable |
 | Battery: up to 24 h | Stock WP1 rated ~13 days typical; our app's drain unmeasured | 🟡 |
 | IP54 splash/dust | Stock WP1 is IP68 — better on paper | ✅ |
@@ -55,10 +55,13 @@ Legend: ✅ proven in emulator · 🟡 designed/simulated, not end-to-end ·
 | Price $299 + paid cellular after year 1 | Watch you already own; no subscription | ✅ |
 
 **Score:** of 27 capabilities checked — 7 ✅ (incl. comparable/better
-hardware), 2 with UI done but live sync/recording missing, 6 🟡 designed
-or backend-dependent, 7 🔴 missing but buildable, 5 ⛔ impossible on WP1
-hardware (fingerprint, cameras, 5G, Wi-Fi, volume buttons), each with a
-phone workaround except fingerprint.
+hardware), 2 with UI done but live sync/recording incomplete, 7 🟡
+designed/simulated or backend-dependent, 6 🔴 missing but buildable,
+5 ⛔ impossible on WP1 hardware (fingerprint, cameras, 5G, Wi-Fi, volume
+buttons), each with a phone workaround except fingerprint. Update
+2026-12-25 late: loader↔phone channel proven end-to-end in the emulator
+(live Vazirmatn caption push, full voice turn, drop/corrupt recovery,
+reconnect resync; see [CHANNEL.md](CHANNEL.md)).
 **Nothing above is proven on physical hardware yet**; the ✅ rows are
 emulator screenshots/logs in this repo's docs.
 
@@ -76,8 +79,14 @@ emulator screenshots/logs in this repo's docs.
   Correct RTL/joining/digits verified in screenshots. See [VOICE.md](VOICE.md)
   and `phone-stub/`.
 - **Voice protocol + host simulation**: BLE GATT framing with IMA-ADPCM
-  (up 8 kHz = 4 KB/s, down 16 kHz = 8 KB/s), full loop simulated on host.
-  See `voice/PROTOCOL.md`. Loader↔phone messaging channel is in progress.
+  (up 8 kHz = 4 KB/s, down 16 kHz = 8 KB/s). See `voice/PROTOCOL.md`.
+- **Loader↔phone channel** (`channel/`, [CHANNEL.md](CHANNEL.md)): real
+  `send_msg`/`recv_msg` in the loader, wire frames byte-identical to the
+  planned BLE GATT framing, proven in the emulator over a shared-memory
+  mailbox transport (virtual BLE was impractical): live caption push,
+  tap-to-talk voice turn, retransmit after drop/corruption, reconnect
+  resync, phone camera/GPS request messages. On hardware only the loader
+  transport shim changes to BLE GATT; stock BLE stack RE is next.
 
 ## Layout
 
@@ -87,6 +96,7 @@ emulator screenshots/logs in this repo's docs.
 | `PROTOTYPE.md` / `EMULATOR.md` | First prototype and emulator bring-up |
 | `REVERSE.md` | Patch + loader design, addresses, evidence |
 | `VOICE.md` | Vazirmatn pipeline, Charm parity, voice design |
+| `CHANNEL.md` / `channel/` | Loader↔phone messaging: wire protocol, stub, emulator proof |
 | `reverse/` | Shim, loader, Charm/Farsi apps, build + emulator harness, RE notes |
 | `phone-stub/` | Vazirmatn renderer, avatar frames, voice host stub |
 | `voice/` | Audio route analysis, protocol spec, simulation |

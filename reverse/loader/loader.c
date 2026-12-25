@@ -72,7 +72,7 @@ struct api_table {
     void *motor;        /* +24 */
     void *millis;       /* +28 */
     void *exit_fn;      /* +32 */
-    void *send_msg;     /* +36, -95 stubs below */
+    void *send_msg;     /* +36 host channel (mailbox/BLE frames) */
     void *recv_msg;     /* +40 */
     void *load_data;    /* +44 */
     void *save_data;    /* +48 */
@@ -557,6 +557,131 @@ static int api_next_event(struct app_event *ev, u32 timeout_ms)
     }
 }
 
+/* ---------------- host channel (emulator mailbox transport) ----------------
+ *
+ * Wire frames are <=128 B host messages (the planned BLE GATT framing;
+ * see channel/ in the project root).  In the emulator the transport is
+ * a shared-memory mailbox at the top of PSRAM: guest uses the uncached
+ * alias 0x1c7e0000, the host phone stub reads/writes the same backing
+ * at 0x187e0000 through the QEMU gdb stub (RSP memory access works
+ * while the guest runs; verified).  On hardware only this transport
+ * shim changes (BLE GATT characteristics); frames stay identical.
+ *
+ * Mailbox layout (all u32 LE):
+ *   +0  magic 'MCH1'        +4  version u16=1, slot_size u16=132
+ *   +8  guest_epoch         +12 host_epoch
+ *   +16 w2h_write (guest)   +20 w2h_read (host)
+ *   +24 h2w_write (host)    +28 h2w_read (guest)
+ *   +32 guest_ready         +36 host_ready
+ *   +0x1000 w2h slots: 32 x {u32 len, u8 frame[128]}
+ *   +0x3000 h2w slots: 32 x {u32 len, u8 frame[128]}
+ * Producer writes the slot, barriers, then bumps its write counter;
+ * consumer copies the slot, barriers, then bumps its read counter.
+ * Counters are monotonic; slot index = counter & 31.  Loader init
+ * zeroes counters and bumps guest_epoch so the host resyncs after
+ * every app (re)launch. */
+#define MB_BASE 0x1c7e0000u
+#define MB_MAGIC 0x3148434du /* 'MCH1' LE */
+#define MB_SLOTS 32u
+#define MB_SLOT_SIZE 132u
+#define MB_W2H_OFF 0x1000u
+#define MB_H2W_OFF 0x3000u
+#define MB_FRAME_MAX 128u
+
+static volatile u32 *mb_word(u32 off)
+{
+    return (volatile u32 *)(MB_BASE + off);
+}
+
+static void mb_barrier(void)
+{
+    __asm__ volatile("dmb" ::: "memory");
+}
+
+static void mb_init(void)
+{
+    u32 epoch = 1;
+    if (*mb_word(0) == MB_MAGIC)
+        epoch = *mb_word(8) + 1;
+    *mb_word(0) = 0;
+    *mb_word(32) = 0;
+    mb_barrier();
+    *mb_word(4) = 1u | (MB_SLOT_SIZE << 16);
+    *mb_word(8) = epoch;
+    *mb_word(12) = 0;
+    *mb_word(16) = 0;
+    *mb_word(20) = 0;
+    *mb_word(24) = 0;
+    *mb_word(28) = 0;
+    *mb_word(36) = 0;
+    mb_barrier();
+    *mb_word(0) = MB_MAGIC;
+    mb_barrier();
+    *mb_word(32) = 1;
+    mb_barrier();
+}
+
+/* send_msg(buf, len) -> len, or negative.  Blocks while the ring is
+ * full (host not draining) up to ~3 s, then -2. */
+static i32 api_send_msg(const u8 *buf, u32 len)
+{
+    if (!buf || len == 0 || len > MB_FRAME_MAX)
+        return -1;
+    if (*mb_word(0) != MB_MAGIC)
+        return -3;
+    u32 write = *mb_word(16);
+    u32 waited = 0;
+    while (write - *mb_word(20) >= MB_SLOTS) {
+        if (waited >= 3000)
+            return -2;
+        OS_SLEEP_MS(5);
+        waited += 5;
+    }
+    volatile u8 *slot = (volatile u8 *)(MB_BASE + MB_W2H_OFF +
+                                         (write & (MB_SLOTS - 1)) * MB_SLOT_SIZE);
+    for (u32 i = 0; i < len; i++)
+        slot[4 + i] = buf[i];
+    *(volatile u32 *)slot = len;
+    mb_barrier();
+    *mb_word(16) = write + 1;
+    mb_barrier();
+    return (i32)len;
+}
+
+/* recv_msg(buf, cap, timeout_ms) -> frame len, 0 on timeout,
+ * negative on error.  timeout 0 = poll once. */
+static i32 api_recv_msg(u8 *buf, u32 cap, u32 timeout_ms)
+{
+    if (!buf || cap == 0)
+        return -1;
+    if (*mb_word(0) != MB_MAGIC)
+        return -3;
+    u32 waited = 0;
+    for (;;) {
+        u32 read = *mb_word(28);
+        if (*mb_word(24) != read) {
+            volatile u8 *slot = (volatile u8 *)(MB_BASE + MB_H2W_OFF +
+                                                 (read & (MB_SLOTS - 1)) * MB_SLOT_SIZE);
+            u32 len = *(volatile u32 *)slot;
+            if (len == 0 || len > MB_FRAME_MAX || len > cap) {
+                *mb_word(28) = read + 1; /* drop malformed slot */
+                mb_barrier();
+                return -4;
+            }
+            for (u32 i = 0; i < len; i++)
+                buf[i] = slot[4 + i];
+            mb_barrier();
+            *mb_word(28) = read + 1;
+            mb_barrier();
+            return (i32)len;
+        }
+        if (waited >= timeout_ms)
+            return 0;
+        OS_SLEEP_MS(5);
+        waited += 5;
+    }
+}
+
 /* ---------------- Api table functions ---------------- */
 
 static void api_present(void) { S.dirty = 1; }
@@ -599,8 +724,8 @@ static void build_api(void)
     a->motor = (void *)api_stub95;
     a->millis = (void *)api_millis;
     a->exit_fn = (void *)api_exit;
-    a->send_msg = (void *)api_stub95;
-    a->recv_msg = (void *)api_stub95;
+    a->send_msg = (void *)api_send_msg;
+    a->recv_msg = (void *)api_recv_msg;
     a->load_data = (void *)api_stub95;
     a->save_data = (void *)api_stub95;
     a->get_time = (void *)api_stub95;
@@ -765,6 +890,7 @@ int loader_run(struct shim_ctx *ctx)
     if (!ctx || ctx->magic != SHIM_CTX_MAGIC)
         return -1;
     S.ctx = ctx;
+    mb_init();
     int rc = create_display();
     if (rc) {
         destroy_display();

@@ -174,3 +174,8 @@ Single next step: implement the loader host-message channel
 live Persian captions (caption record -> blit_a4) and the ADPCM voice
 frames, and lets us probe throughput before any physical decision.
 Physical install/rollback remains a separate explicit decision.
+
+Update 2026-12-25: the loader host-message channel is implemented and
+proven in the emulator against a phone stub (live Vazirmatn captions,
+ADPCM uplink/downlink, reconnect, phone camera/GPS request messages).
+See CHANNEL.md. Real BLE/mic/speaker remain unverified.

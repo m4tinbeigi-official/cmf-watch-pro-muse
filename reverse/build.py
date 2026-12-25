@@ -249,6 +249,19 @@ def main():
              "W1DAT.BIN"])
         print(f"nor-fa.bin: {(BUILD / 'nor-fa.bin').stat().st_size} B "
               f"sha256 {sha256(BUILD / 'nor-fa.bin')}")
+    if what == "channel":
+        # Host channel: loader with mailbox send/recv + Charm app with
+        # channel protocol; same W1DAT assets as charm build.
+        run([sys.executable, ROOT / "phone-stub/render_fa.py", "--demo"])
+        run(["bash", HERE / "app-charm/build.sh"])
+        pkg = build_loader("loader-chan", [], "loader-chan.pkg")
+        base = install_nor(pkg, "nor-chan-base.bin",
+                           BUILD / "muse-charm.wp2app")
+        run([sys.executable, HERE / "inject-fat.py", base,
+             BUILD / "nor-chan.bin", ROOT / "phone-stub/out/W1DAT.BIN",
+             "W1DAT.BIN"])
+        print(f"nor-chan.bin: {(BUILD / 'nor-chan.bin').stat().st_size} B "
+              f"sha256 {sha256(BUILD / 'nor-chan.bin')}")
     if what == "charm":
         # Charm UI: avatar frames + Persian captions (phone-stub),
         # muse-charm app, loader with blit extension, W1DAT.BIN in NOR.

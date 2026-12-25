@@ -196,3 +196,7 @@ Decide the physical-device path separately (rollback evidence + explicit
 go, per PLAN.md) — or, staying in emulator, implement send_msg/recv_msg
 against a phone-side stub and Persian text rendering. No blocker stops
 the emulator proof; it is complete.
+
+Update 2026-12-25: loader send_msg/recv_msg are real (PSRAM mailbox
+transport in emulator, BLE-identical frames) and proven end-to-end
+against a phone stub. See CHANNEL.md.
