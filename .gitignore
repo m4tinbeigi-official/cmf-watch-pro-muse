@@ -1,0 +1,34 @@
+# Vendor firmware and derived binaries — never commit
+*.bin
+*.pkg
+*.wp2app
+*.img
+fixtures/
+emulator-work/
+cmf-watch-utils/
+cmf-watch-sdk/
+
+# Build outputs
+build/
+target/
+.venv/
+__pycache__/
+*.pyc
+
+# Generated media / logs (may contain device identifiers)
+shots/
+out/
+*.png
+*.ppm
+*.wav
+*.log
+
+# Fonts are fetched locally; license text stays
+phone-stub/fonts/*.ttf
+phone-stub/fonts/*.woff2
+
+# Secrets / local state
+.env
+*.key
+*authkey*
+*secret*

@@ -1,0 +1,160 @@
+{
+ "mic_source": "ffmpeg flite voice=slt, English sentence (fixture speech, not Persian, not user voice)",
+ "selftest_snr_db": 30.0,
+ "uplink_snr_db": 26.0,
+ "downlink_snr_db": 32.0,
+ "runs": {
+  "128": {
+   "traffic": {
+    "w->h": {
+     "frames": 83,
+     "bytes": 10133,
+     "by_type": {
+      "0x1": 1,
+      "0x10": 1,
+      "0x11": 79,
+      "0x12": 1,
+      "0x26": 1
+     }
+    },
+    "h->w": {
+     "frames": 348,
+     "bytes": 43926,
+     "by_type": {
+      "0x2": 1,
+      "0x20": 1,
+      "0x21": 1,
+      "0x22": 2,
+      "0x23": 1,
+      "0x24": 341,
+      "0x25": 1
+     }
+    }
+   },
+   "watch": {
+    "negotiated_max_frame": 128,
+    "mic": {
+     "fixture_rate": 16000,
+     "fixture_samples": 37760,
+     "uplink_rate": 8000,
+     "uplink_samples": 18880,
+     "gain": 1.1,
+     "duration_ms": 2360
+    },
+    "uplink_frames": 79,
+    "uplink_adpcm_bytes": 9440,
+    "host_state": 1,
+    "tts": {
+     "rate": 16000,
+     "declared_samples": 81840,
+     "frames": 341,
+     "samples": 81840,
+     "duration_ms": 5115
+    },
+    "transcript_received": "What is the weather in Tehran today?",
+    "answer_received": "سلام! صدات رو از ساعت شنیدم. این یه جواب آزمایشی از طرف میوزه و هنوز به هوای واقعی وصل نیستم."
+   },
+   "host": {
+    "uplink": {
+     "codec": "IMA-ADPCM",
+     "rate": 8000,
+     "frame_ms": 30,
+     "frames": 79,
+     "samples": 18880,
+     "declared_samples": 18880,
+     "duration_ms": 2360
+    },
+    "transcript": "What is the weather in Tehran today?",
+    "transcript_source": "FIXTURE (no local STT installed); tied to flite fixture audio",
+    "answer_fa": "سلام! صدات رو از ساعت شنیدم. این یه جواب آزمایشی از طرف میوزه و هنوز به هوای واقعی وصل نیستم.",
+    "answer_source": "canned demo text (no AI call)",
+    "tts_source": "FIXTURE formant synth, NOT speech (no espeak-ng/piper installed)",
+    "downlink": {
+     "codec": "IMA-ADPCM",
+     "rate": 16000,
+     "frames": 341,
+     "samples": 81840,
+     "duration_ms": 5115,
+     "adpcm_bytes": 40920
+    },
+    "play_done_received": true
+   }
+  },
+  "512": {
+   "traffic": {
+    "w->h": {
+     "frames": 23,
+     "bytes": 9653,
+     "by_type": {
+      "0x1": 1,
+      "0x10": 1,
+      "0x11": 19,
+      "0x12": 1,
+      "0x26": 1
+     }
+    },
+    "h->w": {
+     "frames": 88,
+     "bytes": 41846,
+     "by_type": {
+      "0x2": 1,
+      "0x20": 1,
+      "0x21": 1,
+      "0x22": 1,
+      "0x23": 1,
+      "0x24": 82,
+      "0x25": 1
+     }
+    }
+   },
+   "watch": {
+    "negotiated_max_frame": 512,
+    "mic": {
+     "fixture_rate": 16000,
+     "fixture_samples": 37760,
+     "uplink_rate": 8000,
+     "uplink_samples": 18880,
+     "gain": 1.1,
+     "duration_ms": 2360
+    },
+    "uplink_frames": 19,
+    "uplink_adpcm_bytes": 9440,
+    "host_state": 1,
+    "tts": {
+     "rate": 16000,
+     "declared_samples": 81840,
+     "frames": 82,
+     "samples": 81840,
+     "duration_ms": 5115
+    },
+    "transcript_received": "What is the weather in Tehran today?",
+    "answer_received": "سلام! صدات رو از ساعت شنیدم. این یه جواب آزمایشی از طرف میوزه و هنوز به هوای واقعی وصل نیستم."
+   },
+   "host": {
+    "uplink": {
+     "codec": "IMA-ADPCM",
+     "rate": 8000,
+     "frame_ms": 30,
+     "frames": 19,
+     "samples": 18880,
+     "declared_samples": 18880,
+     "duration_ms": 2360
+    },
+    "transcript": "What is the weather in Tehran today?",
+    "transcript_source": "FIXTURE (no local STT installed); tied to flite fixture audio",
+    "answer_fa": "سلام! صدات رو از ساعت شنیدم. این یه جواب آزمایشی از طرف میوزه و هنوز به هوای واقعی وصل نیستم.",
+    "answer_source": "canned demo text (no AI call)",
+    "tts_source": "FIXTURE formant synth, NOT speech (no espeak-ng/piper installed)",
+    "downlink": {
+     "codec": "IMA-ADPCM",
+     "rate": 16000,
+     "frames": 82,
+     "samples": 81840,
+     "duration_ms": 5115,
+     "adpcm_bytes": 40920
+    },
+    "play_done_received": true
+   }
+  }
+ }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "muse-wp1"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Muse UI prototype for CMF Watch Pro (1st gen) WP1 canvas API minor 0"
+
+[[bin]]
+name = "muse-wp1"
+test = false
+bench = false
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

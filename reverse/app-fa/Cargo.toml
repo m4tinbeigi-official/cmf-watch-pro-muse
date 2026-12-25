@@ -1,0 +1,17 @@
+[package]
+name = "muse-fa"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Muse Persian UI for WP1: Vazirmatn bitmaps via loader Api extension (blit_a4/data_blit)"
+
+[[bin]]
+name = "muse-fa"
+test = false
+bench = false
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
